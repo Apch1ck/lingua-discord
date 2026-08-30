@@ -14,6 +14,7 @@ const DEFAULTS = {
   readTarget: "ru",       // на какой язык переводить чужие сообщения
   showOriginal: true,     // показывать исходный текст под переводом
   autoIncoming: false,    // переводить входящие сразу, без двойного клика
+  autoRecipientLanguage: false, // определять язык собеседника по его сообщениям
 };
 
 function read() {

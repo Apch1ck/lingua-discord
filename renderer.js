@@ -32,6 +32,7 @@
   let busy = false;
   const recentOutgoing = new Map();
   const outgoingTranslations = new Map();
+  const languageByChannel = new Map();
 
   const EDITOR = 'div[role="textbox"][data-slate-editor="true"], div[role="textbox"]';
 
@@ -134,13 +135,36 @@
     return found ? found.native : (code || "").toUpperCase();
   }
 
+  function channelKey() {
+    const pathname = window.location.pathname;
+    const match = pathname.match(/\/channels\/[^/]+\/([^/?]+)/);
+    return match ? match[1] : pathname;
+  }
+
+  function isSupportedLanguage(code) {
+    return languages.some((item) => item.code === code);
+  }
+
+  function outgoingTarget() {
+    const detected = languageByChannel.get(channelKey());
+    return settings.autoRecipientLanguage && isSupportedLanguage(detected)
+      ? detected
+      : settings.target;
+  }
+
+  function rememberConversationLanguage(code) {
+    if (!isSupportedLanguage(code)) return;
+    languageByChannel.set(channelKey(), code);
+    if (settings.autoRecipientLanguage) refreshPill();
+  }
+
   function refreshPill(state) {
     pill.classList.toggle("on", settings.enabled && !state);
     pill.classList.toggle("busy", state === "busy");
     pill.classList.toggle("error", state === "error");
     label.textContent =
       state === "busy" ? "перевожу…"
-      : settings.enabled ? "→ " + nameOf(settings.target)
+      : settings.enabled ? "→ " + nameOf(outgoingTarget())
       : "перевод выкл";
   }
 
@@ -199,6 +223,22 @@
       if (settings.autoIncoming) scanExistingMessages();
     });
     menu.appendChild(toggle);
+
+    const autoLanguage = document.createElement("div");
+    autoLanguage.className = "lingua-toggle";
+    const known = languageByChannel.get(channelKey());
+    autoLanguage.innerHTML =
+      "<span>Определять язык собеседника</span><span class='state'>" +
+      (settings.autoRecipientLanguage
+        ? (known ? "авто: " + nameOf(known) : "жду сообщение")
+        : "выключено") +
+      "</span>";
+    autoLanguage.addEventListener("click", () => {
+      settings = bridge.setSettings({ autoRecipientLanguage: !settings.autoRecipientLanguage });
+      buildMenu();
+      refreshPill();
+    });
+    menu.appendChild(autoLanguage);
 
     addRows("Мои сообщения переводить на", "target");
     addRows("Чужие сообщения переводить на", "readTarget");
@@ -281,7 +321,8 @@
   async function translateAndSend(editor, text) {
     busy = true;
     refreshPill("busy");
-    const result = await bridge.translate(text, settings.target);
+    const target = outgoingTarget();
+    const result = await bridge.translate(text, target);
     busy = false;
 
     if (!result.ok) {
@@ -313,7 +354,7 @@
     // состояние редактора и отправляет исходный русский текст.
     await waitForEditorText(editor, result.text);
     setTimeout(() => pressEnter(editor), 100);
-    showPanel("отправлено · " + nameOf(result.detected) + " → " + nameOf(settings.target),
+    showPanel("отправлено · " + nameOf(result.detected) + " → " + nameOf(target),
               result.text, text);
   }
 
@@ -387,7 +428,7 @@
     }
     if (!payload || typeof payload.content !== "string" || !payload.content.trim()) return body;
 
-    const result = await bridge.translate(payload.content, settings.target);
+    const result = await bridge.translate(payload.content, outgoingTarget());
     if (!result.ok || result.skipped || !result.changed) return body;
     payload.content = result.text;
     return JSON.stringify(payload);
@@ -464,6 +505,7 @@
     if (!text) return;
     showPanel("перевожу…", text.slice(0, 200), null);
     const result = await bridge.translate(text, settings.readTarget);
+    if (result.ok) rememberConversationLanguage(result.detected);
     if (result.ok) {
       showPanel(
         result.skipped ? "уже на нужном языке" : "перевод · " + nameOf(result.detected),
@@ -515,6 +557,7 @@
     const text = messageText(node);
     if (!text || text.length < 2 || isRecentOutgoing(text)) return;
     const result = await bridge.translate(text, settings.readTarget);
+    if (result.ok) rememberConversationLanguage(result.detected);
     if (!result.ok || result.skipped || !result.changed) return;
     // Подпись под сообщением, а не подмена: подменять чужие слова нельзя,
     // человек должен видеть и оригинал.
