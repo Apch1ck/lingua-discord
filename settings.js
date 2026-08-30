@@ -15,6 +15,8 @@ const DEFAULTS = {
   showOriginal: true,     // показывать исходный текст под переводом
   autoIncoming: false,    // переводить входящие сразу, без двойного клика
   autoRecipientLanguage: false, // определять язык собеседника по его сообщениям
+  pillPosition: null,     // сохранённое положение кнопки Lingua
+  interfaceLanguage: "ru", // язык интерфейса Lingua: ru или en
 };
 
 function read() {

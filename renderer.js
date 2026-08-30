@@ -50,14 +50,19 @@
       box-shadow: 0 6px 20px rgba(0,0,0,.35);
       transition: background .15s ease, opacity .15s ease;
       user-select: none;
+      touch-action: none;
     }
     .lingua-pill:hover { background: rgba(42,46,58,.96); }
     .lingua-dot { width: 8px; height: 8px; border-radius: 50%; background: #4e5058; }
     .lingua-pill.on .lingua-dot { background: #23a55a; box-shadow: 0 0 8px #23a55a; }
     .lingua-pill.busy .lingua-dot { background: #f0b132; box-shadow: 0 0 8px #f0b132; }
     .lingua-pill.error .lingua-dot { background: #f23f43; }
-    .lingua-gear { opacity: .45; font-size: 11px; }
-    .lingua-pill:hover .lingua-gear { opacity: .85; }
+    .lingua-gear {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; margin: -7px -9px -7px -2px;
+      border-radius: 50%; opacity: .65; font-size: 16px; line-height: 1;
+    }
+    .lingua-gear:hover { background: rgba(255,255,255,.12); opacity: 1; }
 
     .lingua-panel, .lingua-menu {
       position: fixed; right: 18px; z-index: 4001;
@@ -96,6 +101,10 @@
       display: flex; align-items: center; justify-content: space-between;
       padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 13px;
     }
+    button.lingua-row {
+      width: 100%; border: 0; color: inherit; background: transparent;
+      font: inherit; text-align: left;
+    }
     .lingua-row:hover { background: rgba(255,255,255,.07); }
     .lingua-row.active { background: rgba(88,101,242,.22); color: #fff; }
     .lingua-row .code { font-size: 11px; opacity: .4; }
@@ -129,6 +138,38 @@
   document.body.appendChild(menu);
 
   const label = pill.querySelector(".lingua-label");
+  const UI = {
+    ru: {
+      translating: "перевожу…", disabled: "перевод выкл", incoming: "Переводить входящие сразу",
+      enabled: "включено", disabledState: "выключено", detect: "Определять язык собеседника",
+      waiting: "жду сообщение", automatic: "авто: ", reset: "Сбросить положение кнопки",
+      default: "по умолчанию", interface: "Язык интерфейса", mine: "Мои сообщения переводить на",
+      theirs: "Чужие сообщения переводить на",
+    },
+    en: {
+      translating: "translating…", disabled: "translation off", incoming: "Translate incoming messages",
+      enabled: "enabled", disabledState: "disabled", detect: "Detect recipient language",
+      waiting: "waiting for a message", automatic: "auto: ", reset: "Reset button position",
+      default: "default", interface: "Interface language", mine: "Translate my messages to",
+      theirs: "Translate incoming messages to",
+    },
+  };
+
+  function ui(key) {
+    return (UI[settings.interfaceLanguage] || UI.ru)[key];
+  }
+
+  function applyPillPosition() {
+    const position = settings.pillPosition;
+    if (!position || !Number.isFinite(position.left) || !Number.isFinite(position.top)) {
+      pill.style.left = pill.style.top = pill.style.right = pill.style.bottom = "";
+      return;
+    }
+    pill.style.left = position.left + "px";
+    pill.style.top = position.top + "px";
+    pill.style.right = "auto";
+    pill.style.bottom = "auto";
+  }
 
   function nameOf(code) {
     const found = languages.find((item) => item.code === code);
@@ -163,9 +204,9 @@
     pill.classList.toggle("busy", state === "busy");
     pill.classList.toggle("error", state === "error");
     label.textContent =
-      state === "busy" ? "перевожу…"
+      state === "busy" ? ui("translating")
       : settings.enabled ? "→ " + nameOf(outgoingTarget())
-      : "перевод выкл";
+      : ui("disabled");
   }
 
   let panelTimer = null;
@@ -198,11 +239,14 @@
       heading.textContent = title;
       menu.appendChild(heading);
       for (const item of languages) {
-        const row = document.createElement("div");
+        const row = document.createElement("button");
+        row.type = "button";
         row.className = "lingua-row" + (settings[key] === item.code ? " active" : "");
         row.innerHTML =
           "<span>" + item.native + "</span><span class='code'>" + item.code + "</span>";
-        row.addEventListener("click", () => {
+        row.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
           settings = bridge.setSettings({ [key]: item.code });
           buildMenu();
           refreshPill();
@@ -214,8 +258,8 @@
     const toggle = document.createElement("div");
     toggle.className = "lingua-toggle";
     toggle.innerHTML =
-      "<span>Переводить входящие сразу</span><span class='state'>" +
-      (settings.autoIncoming ? "включено" : "выключено") +
+      "<span>" + ui("incoming") + "</span><span class='state'>" +
+      (settings.autoIncoming ? ui("enabled") : ui("disabledState")) +
       "</span>";
     toggle.addEventListener("click", () => {
       settings = bridge.setSettings({ autoIncoming: !settings.autoIncoming });
@@ -228,25 +272,55 @@
     autoLanguage.className = "lingua-toggle";
     const known = languageByChannel.get(channelKey());
     autoLanguage.innerHTML =
-      "<span>Определять язык собеседника</span><span class='state'>" +
+      "<span>" + ui("detect") + "</span><span class='state'>" +
       (settings.autoRecipientLanguage
-        ? (known ? "авто: " + nameOf(known) : "жду сообщение")
-        : "выключено") +
+        ? (known ? ui("automatic") + nameOf(known) : ui("waiting"))
+        : ui("disabledState")) +
       "</span>";
     autoLanguage.addEventListener("click", () => {
       settings = bridge.setSettings({ autoRecipientLanguage: !settings.autoRecipientLanguage });
       buildMenu();
       refreshPill();
+      if (settings.autoRecipientLanguage) scanExistingMessages();
     });
     menu.appendChild(autoLanguage);
 
-    addRows("Мои сообщения переводить на", "target");
-    addRows("Чужие сообщения переводить на", "readTarget");
+    const resetPosition = document.createElement("div");
+    resetPosition.className = "lingua-toggle";
+    resetPosition.innerHTML = "<span>" + ui("reset") + "</span><span class='state'>" + ui("default") + "</span>";
+    resetPosition.addEventListener("click", () => {
+      settings = bridge.setSettings({ pillPosition: null });
+      applyPillPosition();
+      buildMenu();
+    });
+    menu.appendChild(resetPosition);
+
+    const interfaceHeading = document.createElement("h4");
+    interfaceHeading.textContent = ui("interface");
+    menu.appendChild(interfaceHeading);
+    for (const item of [{ code: "ru", native: "Русский" }, { code: "en", native: "English" }]) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "lingua-row" + (settings.interfaceLanguage === item.code ? " active" : "");
+      row.innerHTML = "<span>" + item.native + "</span><span class='code'>" + item.code + "</span>";
+      row.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        settings = bridge.setSettings({ interfaceLanguage: item.code });
+        buildMenu();
+        refreshPill();
+      });
+      menu.appendChild(row);
+    }
+
+    addRows(ui("mine"), "target");
+    addRows(ui("theirs"), "readTarget");
   }
 
   pill.addEventListener("click", (event) => {
+    if (ignoreNextClick) return;
     // Клик по стрелке открывает меню, по остальному — включает и выключает.
-    if (event.target.classList.contains("lingua-gear")) {
+    if (event.target.closest && event.target.closest(".lingua-gear")) {
       if (!menu.classList.contains("show")) buildMenu();
       menu.classList.toggle("show");
       return;
@@ -262,6 +336,39 @@
   });
 
   refreshPill();
+  applyPillPosition();
+
+  // Кнопку можно перетаскивать. Если мышь не сдвигалась, обычный клик и меню
+  // работают как раньше.
+  let drag = null;
+  let ignoreNextClick = false;
+  pill.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    // Стрелка — самостоятельная крупная кнопка меню, а не начало перетаскивания.
+    if (event.target.closest && event.target.closest(".lingua-gear")) return;
+    const rect = pill.getBoundingClientRect();
+    drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
+    pill.setPointerCapture(event.pointerId);
+  });
+  pill.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const left = Math.max(8, Math.min(window.innerWidth - pill.offsetWidth - 8, drag.left + event.clientX - drag.x));
+    const top = Math.max(8, Math.min(window.innerHeight - pill.offsetHeight - 8, drag.top + event.clientY - drag.y));
+    if (Math.abs(event.clientX - drag.x) > 4 || Math.abs(event.clientY - drag.y) > 4) drag.moved = true;
+    pill.style.left = left + "px";
+    pill.style.top = top + "px";
+    pill.style.right = "auto";
+    pill.style.bottom = "auto";
+  });
+  pill.addEventListener("pointerup", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const moved = drag.moved;
+    drag = null;
+    if (!moved) return;
+    ignoreNextClick = true;
+    settings = bridge.setSettings({ pillPosition: { left: Math.round(pill.offsetLeft), top: Math.round(pill.offsetTop) } });
+    setTimeout(() => { ignoreNextClick = false; }, 0);
+  });
 
   // --- работа с полем ввода ------------------------------------------------
 
@@ -535,16 +642,17 @@
     for (const node of nodes) {
       if (seen.has(node)) continue;
       seen.add(node);
-      annotate(node);
+      if (settings.autoIncoming) annotate(node);
+      else if (settings.autoRecipientLanguage) detectIncomingLanguage(node);
     }
   }
 
   function scanExistingMessages() {
-    if (settings.autoIncoming) scanMessages(document.body);
+    if (settings.autoIncoming || settings.autoRecipientLanguage) scanMessages(document.body);
   }
 
   const observer = new MutationObserver((records) => {
-    if (!settings.autoIncoming) return;
+    if (!settings.autoIncoming && !settings.autoRecipientLanguage) return;
     for (const record of records) {
       for (const added of record.addedNodes) {
         if (added.nodeType !== 1) continue;
@@ -568,6 +676,13 @@
       "margin-top:4px;padding-left:8px;border-left:2px solid #5865f2;" +
       "color:#b9bbbe;font-size:0.92em;";
     node.appendChild(note);
+  }
+
+  async function detectIncomingLanguage(node) {
+    const text = messageText(node);
+    if (!text || text.length < 2 || isRecentOutgoing(text)) return;
+    const result = await bridge.translate(text, settings.readTarget);
+    if (result.ok) rememberConversationLanguage(result.detected);
   }
 
   observer.observe(document.body, { childList: true, subtree: true });
