@@ -15,6 +15,7 @@
 
 const https = require("https");
 const { EN_SLANG, RU_SLANG, LAUGHTER } = require("./slang-data.js");
+const { expandPhrases } = require("./phrases.js");
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -125,7 +126,9 @@ function expand(text, language) {
 
   for (let index = 0; index < parts.length; index += 2) {
     if (!parts[index]) continue;
-    let chunk = parts[index];
+    // Идиомы первыми: они состоят из обычных слов, и пословесная замена,
+    // отработав раньше, разобрала бы оборот на части и он бы уже не совпал.
+    let chunk = expandPhrases(parts[index], language);
 
     if (language === "ru" || CYRILLIC.test(chunk)) {
       chunk = replaceWords(chunk, RU_SLANG, counter);
@@ -164,13 +167,17 @@ function request(url, timeout = 9000) {
   });
 }
 
-async function google(text, target) {
-  // Исходный язык всегда auto: определять его самим по алфавиту нельзя —
-  // русский от украинского так не отличить, а испанский от английского тем
-  // более. Движок отвечает и переводом, и найденным языком.
+async function google(text, target, source = "auto") {
+  // По умолчанию исходный язык определяет движок: сами по алфавиту мы бы не
+  // отличили русский от украинского, а испанский от английского тем более.
+  //
+  // Но определение можно перебить. Короткие реплики распознаются неуверенно
+  // («danke» легко принять за нидерландское), и человек, который точно знает,
+  // на каком языке пишет, должен иметь возможность сказать это прямо.
   const url =
     "https://clients5.google.com/translate_a/t?client=dict-chrome-ex" +
-    "&sl=auto&tl=" + encodeURIComponent(target) +
+    "&sl=" + encodeURIComponent(source || "auto") +
+    "&tl=" + encodeURIComponent(target) +
     "&q=" + encodeURIComponent(text);
   const data = JSON.parse(await request(url));
 
@@ -184,11 +191,11 @@ async function google(text, target) {
   throw new Error("неожиданный ответ переводчика");
 }
 
-async function googleWithRetry(text, target, attempts = 2) {
+async function googleWithRetry(text, target, source, attempts = 2) {
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      return await google(text, target);
+      return await google(text, target, source);
     } catch (error) {
       lastError = error;
       // Одна повторная попытка: обрыв соединения и разовый таймаут случаются
@@ -207,8 +214,10 @@ async function googleWithRetry(text, target, attempts = 2) {
 const CACHE_LIMIT = 400;
 const cache = new Map();
 
-function cacheKey(text, target) {
-  return target + " " + text;
+function cacheKey(text, target, source) {
+  // Источник входит в ключ: один и тот же текст с разным заданным исходным
+  // языком переводится по-разному, и общий кэш выдавал бы чужой результат.
+  return (source || "auto") + ">" + target + " " + text;
 }
 
 function cacheGet(key) {
@@ -234,23 +243,31 @@ function cacheSet(key, value) {
  * Возвращает { text, detected, engine, changed, skipped }.
  * `skipped` означает «текст уже на нужном языке, менять нечего».
  */
-async function translate(text, target = "en") {
+async function translate(text, target = "en", source = "auto") {
   if (!text || !text.trim()) {
     return { text, detected: "", engine: "none", changed: false, skipped: true };
   }
 
-  const key = cacheKey(text, target);
+  // Заданный исходный язык совпал с целевым — переводить нечего, и сеть
+  // тревожить незачем.
+  if (source && source !== "auto" && source === target) {
+    return { text, detected: source, engine: "none", changed: false, skipped: true };
+  }
+
+  const key = cacheKey(text, target, source);
   const cached = cacheGet(key);
   if (cached) return { ...cached, engine: cached.engine + " (кэш)" };
 
-  const expanded = expand(text, null);
+  // Заданный язык подсказывает словарь сокращений: в немецком тексте
+  // английские короткие ключи применять не надо.
+  const expanded = expand(text, source && source !== "auto" ? source : null);
   const parts = expanded.split(PROTECTED);
   let detected = "";
 
   for (let index = 0; index < parts.length; index += 2) {
     const chunk = parts[index];
     if (!chunk || !chunk.trim()) continue;
-    const result = await googleWithRetry(chunk, target);
+    const result = await googleWithRetry(chunk, target, source);
     parts[index] = result.text;
     if (!detected && result.detected) detected = result.detected;
   }
@@ -258,6 +275,8 @@ async function translate(text, target = "en") {
   // Текст уже на нужном языке — возвращаем исходный нетронутым. Перевод в этом
   // случае был бы пересказом: движок переформулирует фразу, и человек получит
   // не то, что написал.
+  // При заданном источнике движок язык не возвращает — берём заданный.
+  if (!detected && source && source !== "auto") detected = source;
   if (detected && detected === target) {
     const answer = { text, detected, engine: "none", changed: false, skipped: true };
     cacheSet(key, answer);

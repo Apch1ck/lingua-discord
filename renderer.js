@@ -119,14 +119,60 @@
     }
     .lingua-toggle:hover { background: rgba(255,255,255,.07); }
     .lingua-toggle .state { font-size: 11px; opacity: .55; }
+
+    .lingua-slot {
+      display: flex; flex-direction: column; gap: 2px; align-items: flex-start;
+      padding: 3px 9px; border: 0; border-radius: 8px; cursor: pointer;
+      background: transparent; color: inherit; font: inherit; text-align: left;
+    }
+    .lingua-slot:hover { background: rgba(255,255,255,.10); }
+    .lingua-slot-cap {
+      font-size: 9px; font-weight: 500; letter-spacing: .7px;
+      text-transform: uppercase; opacity: .45; line-height: 1;
+    }
+    .lingua-slot-val { font-size: 13px; font-weight: 600; line-height: 1.15; }
+    .lingua-slot-val .auto { opacity: .55; font-weight: 500; font-size: 11px; }
+    .lingua-sep { width: 1px; align-self: stretch; background: rgba(255,255,255,.12); }
+    .lingua-arrow { opacity: .35; font-size: 12px; margin: 0 -3px; }
+
+    .lingua-search {
+      width: 100%; box-sizing: border-box; margin: 2px 0 8px;
+      padding: 8px 10px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,.12);
+      background: rgba(255,255,255,.06); color: #f2f3f5;
+      font: 13px "gg sans", "Segoe UI", sans-serif; outline: none;
+    }
+    .lingua-search:focus { border-color: #5865f2; }
+    .lingua-empty { padding: 10px; font-size: 12px; opacity: .5; }
   `;
   document.head.appendChild(style);
 
   const pill = document.createElement("div");
   pill.className = "lingua-pill";
+  // Оба языка видны сразу и нажимаются напрямую.
+  //
+  // Раньше здесь была одна подпись «→ English», а выбор прятался за стрелкой:
+  // чтобы понять, куда переводится входящее, приходилось открывать меню. Теперь
+  // видно и то и другое, и каждое — кнопка.
+  // Три слота, потому что участвуют три разных языка, и путать их нельзя.
+  //
+  // Раньше их было два, причём первый назывался «я пишу» и показывал язык, в
+  // который сообщение ПРЕВРАЩАЕТСЯ. Читается это ровно наоборот, и языка, на
+  // котором человек печатает, в настройках не было вовсе — мод его угадывал.
   pill.innerHTML =
-    '<span class="lingua-dot"></span><span class="lingua-label"></span>' +
-    '<span class="lingua-gear">▾</span>';
+    '<span class="lingua-dot"></span>' +
+    '<button class="lingua-slot" data-slot="src">' +
+      '<span class="lingua-slot-cap"></span><span class="lingua-slot-val"></span>' +
+    '</button>' +
+    '<span class="lingua-arrow">→</span>' +
+    '<button class="lingua-slot" data-slot="out">' +
+      '<span class="lingua-slot-cap"></span><span class="lingua-slot-val"></span>' +
+    '</button>' +
+    '<span class="lingua-sep"></span>' +
+    '<button class="lingua-slot" data-slot="in">' +
+      '<span class="lingua-slot-cap"></span><span class="lingua-slot-val"></span>' +
+    '</button>' +
+    '<span class="lingua-gear">⋯</span>';
   document.body.appendChild(pill);
 
   const panel = document.createElement("div");
@@ -138,25 +184,23 @@
   document.body.appendChild(menu);
 
   const label = pill.querySelector(".lingua-label");
-  const UI = {
-    ru: {
-      translating: "перевожу…", disabled: "перевод выкл", incoming: "Переводить входящие сразу",
-      enabled: "включено", disabledState: "выключено", detect: "Определять язык собеседника",
-      waiting: "жду сообщение", automatic: "авто: ", reset: "Сбросить положение кнопки",
-      default: "по умолчанию", interface: "Язык интерфейса", mine: "Мои сообщения переводить на",
-      theirs: "Чужие сообщения переводить на",
-    },
-    en: {
-      translating: "translating…", disabled: "translation off", incoming: "Translate incoming messages",
-      enabled: "enabled", disabledState: "disabled", detect: "Detect recipient language",
-      waiting: "waiting for a message", automatic: "auto: ", reset: "Reset button position",
-      default: "default", interface: "Interface language", mine: "Translate my messages to",
-      theirs: "Translate incoming messages to",
-    },
-  };
+  // Подписи мода на 22 языках лежат в ui-strings.js: русский и английский
+  // написаны руками, остальные переведены тем же движком. Без этого немец или
+  // китаец видел бы настройки на чужом языке и не смог бы их поменять.
+  const UI = (bridge.uiStrings ? bridge.uiStrings() : null) || {};
+  const UI_FALLBACK = UI.en || UI.ru || {};
 
   function ui(key) {
-    return (UI[settings.interfaceLanguage] || UI.ru)[key];
+    const table = UI[settings.interfaceLanguage] || UI_FALLBACK;
+    return table[key] || UI_FALLBACK[key] || key;
+  }
+
+  /** Языки, для которых есть подписи мода. */
+  function interfaceLanguages() {
+    return Object.keys(UI).map((code) => {
+      const known = languages.find((item) => item.code === code);
+      return { code, native: known ? known.native : code };
+    });
   }
 
   function applyPillPosition() {
@@ -186,27 +230,41 @@
     return languages.some((item) => item.code === code);
   }
 
+  // Язык берётся прямо из настройки. Раньше здесь было три слоя — выбор для
+  // чата, определение собеседника, общая настройка, — и понять, почему в этом
+  // окне язык один, а в соседнем другой, было нельзя.
   function outgoingTarget() {
-    const detected = languageByChannel.get(channelKey());
-    return settings.autoRecipientLanguage && isSupportedLanguage(detected)
-      ? detected
-      : settings.target;
+    return settings.target;
   }
 
   function rememberConversationLanguage(code) {
     if (!isSupportedLanguage(code)) return;
     languageByChannel.set(channelKey(), code);
-    if (settings.autoRecipientLanguage) refreshPill();
   }
 
   function refreshPill(state) {
     pill.classList.toggle("on", settings.enabled && !state);
     pill.classList.toggle("busy", state === "busy");
     pill.classList.toggle("error", state === "error");
-    label.textContent =
-      state === "busy" ? ui("translating")
-      : settings.enabled ? "→ " + nameOf(outgoingTarget())
-      : ui("disabled");
+
+    const source = pill.querySelector('[data-slot="src"]');
+    const out = pill.querySelector('[data-slot="out"]');
+    const inbound = pill.querySelector('[data-slot="in"]');
+
+    source.querySelector(".lingua-slot-cap").textContent = ui("iType");
+    out.querySelector(".lingua-slot-cap").textContent =
+      state === "busy" ? ui("translating") : ui("sendAs");
+    inbound.querySelector(".lingua-slot-cap").textContent = ui("toMe");
+
+    source.querySelector(".lingua-slot-val").innerHTML =
+      settings.sourceLanguage === "auto"
+        ? '<span class="auto">' + ui("autoMark") + "</span>"
+        : nameOf(settings.sourceLanguage);
+
+    out.querySelector(".lingua-slot-val").textContent =
+      settings.enabled ? nameOf(settings.target) : ui("off");
+
+    inbound.querySelector(".lingua-slot-val").textContent = nameOf(settings.myLanguage);
   }
 
   let panelTimer = null;
@@ -231,98 +289,183 @@
 
   // --- меню настроек -------------------------------------------------------
 
-  function buildMenu() {
+  // Меню открывается в трёх видах: список языков для исходящих, список для
+  // входящих и общие настройки. Раньше всё это лежало в одном длинном свитке —
+  // шестьдесят строк подряд, в которых нужный язык приходилось выискивать.
+  let menuMode = null;
+
+  function openMenu(mode) {
+    menuMode = mode;
+    if (mode === "settings") buildSettings();
+    else buildPicker(mode);
+    menu.classList.add("show");
+  }
+
+  function closeMenu() {
+    menu.classList.remove("show");
+    menuMode = null;
+  }
+
+  function languageRow(item, active, onPick) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "lingua-row" + (active ? " active" : "");
+    row.innerHTML =
+      "<span>" + item.native + "</span><span class='code'>" + item.code + "</span>";
+    row.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onPick();
+    });
+    return row;
+  }
+
+  const SLOTS = {
+    src: { key: "sourceLanguage", title: "pickSource", auto: "autoSource" },
+    out: { key: "target", title: "pickTarget", auto: null },
+    in: { key: "myLanguage", title: "pickMine", auto: null },
+  };
+
+  function buildPicker(slot) {
+    const spec = SLOTS[slot];
+    const outgoing = slot === "out";
+    const key = spec.key;
     menu.innerHTML = "";
 
-    const addRows = (title, key) => {
-      const heading = document.createElement("h4");
-      heading.textContent = title;
-      menu.appendChild(heading);
-      for (const item of languages) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "lingua-row" + (settings[key] === item.code ? " active" : "");
-        row.innerHTML =
-          "<span>" + item.native + "</span><span class='code'>" + item.code + "</span>";
-        row.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          settings = bridge.setSettings({ [key]: item.code });
-          buildMenu();
-          refreshPill();
-        });
-        menu.appendChild(row);
+    const heading = document.createElement("h4");
+    heading.textContent = ui(spec.title);
+    menu.appendChild(heading);
+
+
+    // Поиск: тридцать языков листать заметно дольше, чем набрать две буквы.
+    const search = document.createElement("input");
+    search.className = "lingua-search";
+    search.type = "text";
+    search.placeholder = ui("search");
+    menu.appendChild(search);
+
+    const list = document.createElement("div");
+    menu.appendChild(list);
+
+    const render = () => {
+      const query = search.value.trim().toLowerCase();
+      list.innerHTML = "";
+
+      // «Авто» есть у двух слотов из трёх: у исходящих — подстроиться под
+      // собеседника, у моего набора — доверить определение движку. У языка,
+      // на который переводят МНЕ, автоматики быть не может: это мой язык, он
+      // один и известен только мне.
+      // «Авто» осталось только у языка, на котором я печатаю: это значение по
+      // умолчанию, и без него пришлось бы выбирать свой язык руками при первом
+      // запуске. У остальных слотов особых строк нет — только языки.
+      if (spec.auto && !query) {
+        list.appendChild(
+          languageRow(
+            { native: ui(spec.auto), code: "auto" },
+            settings[key] === "auto",
+            () => {
+              settings = bridge.setSettings({ [key]: "auto" });
+              buildPicker(slot);
+              refreshPill();
+            }
+          )
+        );
+      }
+
+      const matches = languages.filter(
+        (item) =>
+          !query ||
+          item.native.toLowerCase().includes(query) ||
+          item.name.toLowerCase().includes(query) ||
+          item.code.toLowerCase().includes(query)
+      );
+      if (!matches.length) {
+        const empty = document.createElement("div");
+        empty.className = "lingua-empty";
+        empty.textContent = ui("nothing");
+        list.appendChild(empty);
+        return;
+      }
+      for (const item of matches) {
+        list.appendChild(
+          languageRow(item, settings[key] === item.code, () => {
+            settings = bridge.setSettings({ [key]: item.code });
+            buildPicker(slot);
+            refreshPill();
+          })
+        );
       }
     };
 
-    const toggle = document.createElement("div");
-    toggle.className = "lingua-toggle";
-    toggle.innerHTML =
-      "<span>" + ui("incoming") + "</span><span class='state'>" +
-      (settings.autoIncoming ? ui("enabled") : ui("disabledState")) +
-      "</span>";
-    toggle.addEventListener("click", () => {
+    search.addEventListener("input", render);
+    // Клавиши в поле поиска не должны улетать в Discord как ввод сообщения.
+    search.addEventListener("keydown", (event) => event.stopPropagation());
+    render();
+    setTimeout(() => search.focus(), 0);
+  }
+
+  function buildSettings() {
+    menu.innerHTML = "";
+
+    const heading = document.createElement("h4");
+    heading.textContent = ui("settings");
+    menu.appendChild(heading);
+
+    const addToggle = (title, state, onClick) => {
+      const row = document.createElement("div");
+      row.className = "lingua-toggle";
+      row.innerHTML = "<span>" + title + "</span><span class='state'>" + state + "</span>";
+      row.addEventListener("click", onClick);
+      menu.appendChild(row);
+    };
+
+    addToggle(ui("incoming"), settings.autoIncoming ? ui("enabled") : ui("disabledState"), () => {
       settings = bridge.setSettings({ autoIncoming: !settings.autoIncoming });
-      buildMenu();
+      buildSettings();
       if (settings.autoIncoming) scanExistingMessages();
     });
-    menu.appendChild(toggle);
 
-    const autoLanguage = document.createElement("div");
-    autoLanguage.className = "lingua-toggle";
-    const known = languageByChannel.get(channelKey());
-    autoLanguage.innerHTML =
-      "<span>" + ui("detect") + "</span><span class='state'>" +
-      (settings.autoRecipientLanguage
-        ? (known ? ui("automatic") + nameOf(known) : ui("waiting"))
-        : ui("disabledState")) +
-      "</span>";
-    autoLanguage.addEventListener("click", () => {
-      settings = bridge.setSettings({ autoRecipientLanguage: !settings.autoRecipientLanguage });
-      buildMenu();
-      refreshPill();
-      if (settings.autoRecipientLanguage) scanExistingMessages();
+    addToggle(ui("showSource"), settings.showOriginal ? ui("enabled") : ui("disabledState"), () => {
+      settings = bridge.setSettings({ showOriginal: !settings.showOriginal });
+      buildSettings();
     });
-    menu.appendChild(autoLanguage);
 
-    const resetPosition = document.createElement("div");
-    resetPosition.className = "lingua-toggle";
-    resetPosition.innerHTML = "<span>" + ui("reset") + "</span><span class='state'>" + ui("default") + "</span>";
-    resetPosition.addEventListener("click", () => {
+    addToggle(ui("reset"), ui("default"), () => {
       settings = bridge.setSettings({ pillPosition: null });
       applyPillPosition();
-      buildMenu();
+      buildSettings();
     });
-    menu.appendChild(resetPosition);
 
     const interfaceHeading = document.createElement("h4");
     interfaceHeading.textContent = ui("interface");
     menu.appendChild(interfaceHeading);
-    for (const item of [{ code: "ru", native: "Русский" }, { code: "en", native: "English" }]) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "lingua-row" + (settings.interfaceLanguage === item.code ? " active" : "");
-      row.innerHTML = "<span>" + item.native + "</span><span class='code'>" + item.code + "</span>";
-      row.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        settings = bridge.setSettings({ interfaceLanguage: item.code });
-        buildMenu();
-        refreshPill();
-      });
-      menu.appendChild(row);
+    for (const item of interfaceLanguages()) {
+      menu.appendChild(
+        languageRow(item, settings.interfaceLanguage === item.code, () => {
+          settings = bridge.setSettings({ interfaceLanguage: item.code });
+          buildSettings();
+          refreshPill();
+        })
+      );
     }
-
-    addRows(ui("mine"), "target");
-    addRows(ui("theirs"), "readTarget");
   }
 
   pill.addEventListener("click", (event) => {
     if (ignoreNextClick) return;
-    // Клик по стрелке открывает меню, по остальному — включает и выключает.
-    if (event.target.closest && event.target.closest(".lingua-gear")) {
-      if (!menu.classList.contains("show")) buildMenu();
-      menu.classList.toggle("show");
+    const closest = event.target.closest ? event.target.closest.bind(event.target) : () => null;
+
+    // Каждый язык на панели — своя кнопка со своим списком. Раньше всё
+    // открывалось одним меню, и до нужного языка приходилось долистывать.
+    const slot = closest(".lingua-slot");
+    if (slot) {
+      const mode = slot.dataset.slot;
+      if (menuMode === mode) closeMenu();
+      else openMenu(mode);
+      return;
+    }
+    if (closest(".lingua-gear")) {
+      if (menuMode === "settings") closeMenu();
+      else openMenu("settings");
       return;
     }
     settings = bridge.setSettings({ enabled: !settings.enabled });
@@ -344,25 +487,44 @@
   let ignoreNextClick = false;
   pill.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
-    // Стрелка — самостоятельная крупная кнопка меню, а не начало перетаскивания.
-    if (event.target.closest && event.target.closest(".lingua-gear")) return;
+    // Кнопки не начинают перетаскивание. Панель тянут за фон и точку, а слоты
+    // и «⋯» остаются обычными кнопками.
+    if (event.target.closest && event.target.closest(".lingua-slot, .lingua-gear")) return;
     const rect = pill.getBoundingClientRect();
-    drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
-    pill.setPointerCapture(event.pointerId);
+    drag = {
+      pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      left: rect.left, top: rect.top, moved: false, captured: false,
+    };
   });
+
   pill.addEventListener("pointermove", (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
+    if (Math.abs(event.clientX - drag.x) <= 4 && Math.abs(event.clientY - drag.y) <= 4) return;
+
+    // Указатель захватываем ТОЛЬКО когда началось настоящее движение.
+    //
+    // Раньше захват стоял прямо в pointerdown, и это ломало всю панель: после
+    // setPointerCapture событие click приходит на захватившую панель, а не на
+    // кнопку под пальцем. Нажатие на «отправлять как» не открывало список, а
+    // проваливалось в переключатель и выключало перевод.
+    if (!drag.captured) {
+      pill.setPointerCapture(event.pointerId);
+      drag.captured = true;
+      drag.moved = true;
+    }
+
     const left = Math.max(8, Math.min(window.innerWidth - pill.offsetWidth - 8, drag.left + event.clientX - drag.x));
     const top = Math.max(8, Math.min(window.innerHeight - pill.offsetHeight - 8, drag.top + event.clientY - drag.y));
-    if (Math.abs(event.clientX - drag.x) > 4 || Math.abs(event.clientY - drag.y) > 4) drag.moved = true;
     pill.style.left = left + "px";
     pill.style.top = top + "px";
     pill.style.right = "auto";
     pill.style.bottom = "auto";
   });
+
   pill.addEventListener("pointerup", (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const moved = drag.moved;
+    if (drag.captured) pill.releasePointerCapture(event.pointerId);
     drag = null;
     if (!moved) return;
     ignoreNextClick = true;
@@ -403,7 +565,10 @@
   }
 
   function pressEnter(editor) {
-    const event = new KeyboardEvent("keydown", {
+    // window.KeyboardEvent, а не голый глобальный: соседняя функция уже берёт
+    // конструкторы событий через window, и разнобой тут ничем не оправдан.
+    const Keyboard = window.KeyboardEvent;
+    const event = new Keyboard("keydown", {
       key: "Enter", code: "Enter", keyCode: 13, which: 13,
       bubbles: true, cancelable: true,
     });
@@ -429,7 +594,7 @@
     busy = true;
     refreshPill("busy");
     const target = outgoingTarget();
-    const result = await bridge.translate(text, target);
+    const result = await bridge.translate(text, target, settings.sourceLanguage);
     busy = false;
 
     if (!result.ok) {
@@ -448,12 +613,14 @@
     // что человек написал.
     if (result.skipped) {
       rememberOutgoing(text);
+      markProduced(text);
       pressEnter(editor);
       return;
     }
 
     rememberOutgoing(text);
     rememberOutgoing(result.text);
+    markProduced(result.text);
     outgoingTranslations.set(text, { text: result.text, until: Date.now() + 30000 });
     await replaceText(editor, result.text);
     // Slate обрабатывает вставку асинхронно. Ждём, пока в DOM останется именно
@@ -461,8 +628,7 @@
     // состояние редактора и отправляет исходный русский текст.
     await waitForEditorText(editor, result.text);
     setTimeout(() => pressEnter(editor), 100);
-    showPanel("отправлено · " + nameOf(result.detected) + " → " + nameOf(target),
-              result.text, text);
+    showPanel(nameOf(result.detected) + " → " + nameOf(target), result.text, text);
   }
 
   document.addEventListener(
@@ -501,6 +667,30 @@
     return recentOutgoing.has(text);
   }
 
+  // Готовые переводы, которые мы сами и сделали.
+  //
+  // Перехват запроса переводит содержимое безусловно, и без этой пометки он
+  // переделывал бы наш же результат: отправили разово по-немецки, а постоянный
+  // язык английский — и немецкий тут же стал бы английским.
+  const producedTexts = new Map();
+
+  function markProduced(text) {
+    producedTexts.set(text, Date.now() + 60000);
+    for (const [value, until] of producedTexts) {
+      if (until < Date.now()) producedTexts.delete(value);
+    }
+  }
+
+  function isProduced(text) {
+    const until = producedTexts.get(text);
+    if (!until) return false;
+    if (until < Date.now()) {
+      producedTexts.delete(text);
+      return false;
+    }
+    return true;
+  }
+
   function knownTranslation(text) {
     const found = outgoingTranslations.get(text);
     if (!found) return null;
@@ -535,7 +725,12 @@
     }
     if (!payload || typeof payload.content !== "string" || !payload.content.trim()) return body;
 
-    const result = await bridge.translate(payload.content, outgoingTarget());
+    // Уже переведено нами — второй раз не надо. Иначе разовый язык из префикса
+    // тут же переписывался бы под постоянную настройку.
+    if (isProduced(payload.content)) return body;
+
+    const result = await bridge.translate(
+      payload.content, outgoingTarget(), settings.sourceLanguage);
     if (!result.ok || result.skipped || !result.changed) return body;
     payload.content = result.text;
     return JSON.stringify(payload);
@@ -580,6 +775,9 @@
       if (settings.enabled && request && request.method === "POST" && MESSAGE_ENDPOINT.test(request.url) && typeof body === "string") {
         try {
           const payload = JSON.parse(body);
+          if (payload && typeof payload.content === "string" && isProduced(payload.content)) {
+            return originalSend.call(this, body);
+          }
           const translated = payload && typeof payload.content === "string" && knownTranslation(payload.content);
           if (translated) {
             payload.content = translated;
@@ -611,7 +809,7 @@
     const text = messageText(node);
     if (!text) return;
     showPanel("перевожу…", text.slice(0, 200), null);
-    const result = await bridge.translate(text, settings.readTarget);
+    const result = await bridge.translate(text, settings.myLanguage);
     if (result.ok) rememberConversationLanguage(result.detected);
     if (result.ok) {
       showPanel(
@@ -643,16 +841,15 @@
       if (seen.has(node)) continue;
       seen.add(node);
       if (settings.autoIncoming) annotate(node);
-      else if (settings.autoRecipientLanguage) detectIncomingLanguage(node);
     }
   }
 
   function scanExistingMessages() {
-    if (settings.autoIncoming || settings.autoRecipientLanguage) scanMessages(document.body);
+    if (settings.autoIncoming) scanMessages(document.body);
   }
 
   const observer = new MutationObserver((records) => {
-    if (!settings.autoIncoming && !settings.autoRecipientLanguage) return;
+    if (!settings.autoIncoming) return;
     for (const record of records) {
       for (const added of record.addedNodes) {
         if (added.nodeType !== 1) continue;
@@ -664,7 +861,7 @@
   async function annotate(node) {
     const text = messageText(node);
     if (!text || text.length < 2 || isRecentOutgoing(text)) return;
-    const result = await bridge.translate(text, settings.readTarget);
+    const result = await bridge.translate(text, settings.myLanguage);
     if (result.ok) rememberConversationLanguage(result.detected);
     if (!result.ok || result.skipped || !result.changed) return;
     // Подпись под сообщением, а не подмена: подменять чужие слова нельзя,
@@ -678,12 +875,6 @@
     node.appendChild(note);
   }
 
-  async function detectIncomingLanguage(node) {
-    const text = messageText(node);
-    if (!text || text.length < 2 || isRecentOutgoing(text)) return;
-    const result = await bridge.translate(text, settings.readTarget);
-    if (result.ok) rememberConversationLanguage(result.detected);
-  }
 
   observer.observe(document.body, { childList: true, subtree: true });
   // MutationObserver видит только будущие изменения. Без этого первого
@@ -691,5 +882,32 @@
   // видимого сообщения.
   setTimeout(scanExistingMessages, 0);
 
-  console.log("[Lingua] интерфейс загружен, языков: " + languages.length);
+  // Диагностика для консоли клиента: Lingua.debug()
+  //
+  // Разметку Discord переименовывает при обновлениях, и если перевод входящих
+  // вдруг перестанет появляться, причина почти всегда в селекторе. Гадать об
+  // этом по описанию долго — пусть клиент сам скажет, что он видит.
+  window.Lingua = {
+    settings: () => ({ ...settings }),
+    debug() {
+      const report = {
+        мост: Boolean(window.LinguaBridge),
+        языков: languages.length,
+        настройки: { ...settings },
+        языкСобеседника: languageByChannel.get(channelKey()) || "не определён",
+        каналВНастоящий: channelKey(),
+        полеВвода: document.querySelectorAll(EDITOR).length,
+        сообщенийПоСелектору: document.querySelectorAll(MESSAGE).length,
+        подписейПереводаВDOM: document.querySelectorAll(".lingua-translation").length,
+        перехватFetch: window.fetch && window.fetch.name === "linguaFetch",
+        перехватXHR: window.XMLHttpRequest &&
+          window.XMLHttpRequest.prototype.send.name === "linguaSend",
+      };
+      console.log("[Lingua] диагностика:", report);
+      return report;
+    },
+  };
+
+  console.log("[Lingua] интерфейс загружен, языков: " + languages.length +
+              " · для диагностики наберите Lingua.debug()");
 })();

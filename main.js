@@ -3,15 +3,36 @@
 // Discord — это Electron, и точка входа у него одна: index.js в модуле
 // discord_desktop_core, где написано ровно `module.exports = require('./core.asar')`.
 // Установщик дописывает туда подключение этого файла раньше самого Discord.
-// Дальше остаётся встроиться в создание окон.
+// Дальше нужно добиться, чтобы в каждом окне выполнялся наш preload.
 //
-// Способ встраивания
-// ------------------
-// Прямо подменить preload нельзя: Discord задаёт свой, и без него клиент не
-// запустится. Поэтому BrowserWindow оборачивается: наш preload ставится вместо
-// оригинального, а путь к оригинальному уходит в аргументах, и наш preload
-// подключает его первым делом. У Electron нет API «добавить ещё один preload»,
-// так что этот путь единственный — им же пользуются Vencord и BetterDiscord.
+// Почему не подмена BrowserWindow
+// -------------------------------
+// Раньше здесь был подкласс BrowserWindow и Proxy на require("electron"):
+// наш preload вставал на место оригинального, а путь к оригинальному уезжал в
+// additionalArguments. Так делают Vencord и BetterDiscord, и это работает —
+// пока не приглядишься к тому, что мод при этом ломает.
+//
+// Из-за этого не сворачивалось окно. Кнопки заголовка у Discord нарисованные,
+// и команда идёт через IPC в главный процесс:
+//
+//     WINDOW_MINIMIZE, (_, key) => { let win = injectedGetWindow(key); win.minimize() }
+//     injectGetWindow(key => key == null
+//       ? electron_1.BrowserWindow.fromId(mainScreen.getMainWindowId())
+//       : getPopoutWindowByKey(key))
+//
+// То есть Discord каждый раз ищет окно заново через BrowserWindow.fromId — а
+// BrowserWindow там уже наш подкласс, и main-окно создано им же. Вся эта
+// цепочка держалась на том, что подмена класса нигде себя не проявит.
+//
+// Сейчас окно не трогается вообще. У Electron есть штатный способ добавить
+// preload, не отбирая чужой: session.registerPreloadScript. Discord продолжает
+// создавать окна своим настоящим BrowserWindow со своим настоящим preload и
+// своими настоящими additionalArguments, а наш код просто выполняется рядом.
+//
+// Побочно это чинит ещё две вещи, которые прежний способ ломал молча:
+// оригинальный preload Discord больше не подключается через require (он
+// запускается сам, как задумано), и в additionalArguments не дописывается
+// лишний аргумент.
 //
 // Почему всё в try/catch
 // ----------------------
@@ -25,71 +46,55 @@
 try {
   const electron = require("electron");
   const path = require("path");
-  const Module = require("module");
 
   const PRELOAD = path.join(__dirname, "preload.js");
-  const ARG_PREFIX = "--lingua-original-preload=";
+  const ID = "lingua";
 
-  class LinguaBrowserWindow extends electron.BrowserWindow {
-    constructor(options) {
-      try {
-        const preferences = options && options.webPreferences;
+  // Регистрируем в конкретной сессии. Вызывается для каждой, какая появится:
+  // у основного окна, поп-аутов и оверлея сессии могут различаться.
+  function register(session) {
+    if (!session) return;
 
-        // Окон Discord создаёт несколько (сплэш, основное, оверлей). Трогаем
-        // только те, у которых есть свой preload: остальным мод не нужен, а
-        // лишнее вмешательство ломает сплэш.
-        if (preferences && preferences.preload) {
-          const original = preferences.preload;
-          preferences.preload = PRELOAD;
+    // registerPreloadScript — с Electron 35. setPreloads — старый способ,
+    // оставлен на случай, если Discord откатится на прошлый Electron.
+    if (typeof session.registerPreloadScript === "function") {
+      // Повторная регистрация с тем же id бросает исключение, а сюда легко
+      // прийти дважды: defaultSession может приехать и из session-created.
+      const already = (session.getPreloadScripts ? session.getPreloadScripts() : [])
+        .some((script) => script.id === ID);
+      if (already) return;
 
-          // Аргументы командной строки — надёжный канал до preload: он живёт в
-          // другом процессе, и переменные окружения туда доходят не всегда.
-          preferences.additionalArguments = (preferences.additionalArguments || []).concat(
-            ARG_PREFIX + original
-          );
+      session.registerPreloadScript({ type: "frame", id: ID, filePath: PRELOAD });
+      return;
+    }
 
-          // Без этого наш preload не получит Node и не сможет ходить в сеть
-          // мимо CSP страницы.
-          preferences.sandbox = false;
-        }
-      } catch (error) {
-        // Окно всё равно должно открыться — пусть и без перевода.
-        console.error("[Lingua] не удалось встроиться в окно:", error);
-      }
-
-      super(options);
+    if (typeof session.setPreloads === "function") {
+      const current = session.getPreloads ? session.getPreloads() : [];
+      if (!current.includes(PRELOAD)) session.setPreloads(current.concat(PRELOAD));
     }
   }
 
-  // Подменяем экспорт electron для всего, что подключится ПОСЛЕ нас, то есть
-  // для самого Discord. Proxy, а не копия: у electron есть геттеры с побочными
-  // эффектами, и копирование их ломает.
-  const patched = new Proxy(electron, {
-    get(target, property) {
-      if (property === "BrowserWindow") return LinguaBrowserWindow;
-      return Reflect.get(target, property);
-    },
+  function safeRegister(session) {
+    try {
+      register(session);
+    } catch (error) {
+      // Окно должно открыться в любом случае — пусть и без перевода.
+      console.error("[Lingua] не удалось добавить preload в сессию:", error);
+    }
+  }
+
+  // Сессии, созданные позже: поп-ауты и всё, что Discord заводит на отдельном
+  // разделе. Подписываемся до whenReady, иначе часть событий уже пройдёт мимо.
+  electron.app.on("session-created", safeRegister);
+
+  // defaultSession трогаем только после готовности приложения: до неё
+  // обращение к ней бросает исключение.
+  electron.app.whenReady().then(() => {
+    safeRegister(electron.session.defaultSession);
+    console.log("[Lingua] preload зарегистрирован");
+  }).catch((error) => {
+    console.error("[Lingua] не дождались готовности Electron:", error);
   });
-
-  let replaced = false;
-  try {
-    const electronPath = require.resolve("electron");
-    if (require.cache[electronPath]) {
-      require.cache[electronPath].exports = patched;
-      replaced = true;
-    }
-  } catch (error) {
-    // В Electron это встроенный модуль и resolve обычно работает; если нет —
-    // ниже есть запасной путь через перехват загрузки.
-  }
-
-  if (!replaced) {
-    const originalLoad = Module._load;
-    Module._load = function (request) {
-      if (request === "electron") return patched;
-      return originalLoad.apply(this, arguments);
-    };
-  }
 
   console.log("[Lingua] главный процесс подключён");
 } catch (error) {
